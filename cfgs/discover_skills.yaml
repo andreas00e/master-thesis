@@ -11,16 +11,16 @@ datamodule:
 
   transforms_one_list:
     - to_image
-    # - color_jitter 
-    # - solarize
-    # - gaussian_blur
-    # - grayscale
+    - color_jitter 
+    - solarize
+    - gaussian_blur
+    - grayscale
     - to_dtype_cnn
-    # - resize_crop_cnn
+    - resize_crop_cnn
   transforms_two_list:
     - to_image
-    # - color_jitter 
-    # - gaussian_blur
+    - color_jitter 
+    - gaussian_blur
     - to_dtype_cnn
   contrastive_transforms: true 
 
@@ -78,14 +78,14 @@ model:
   sequential_kwargs: 
     encoder_layer_kwargs: 
       d_model:  ${d_model}
-      nhead: 2 
+      nhead: 4 
       dim_feedforward: ${d_model}
       dropout: 0
       batch_first: true
       norm_first: true
 
     transformer_encoder_kwargs:
-      num_layers: 1
+      num_layers: 2
       enable_nested_tensor: false 
       mask_check: false
 
@@ -111,7 +111,7 @@ model:
     warmup_percentage: 0.1
 
     linear:  
-      start_factor: 1 #1e-3
+      start_factor: 1e-3
       end_factor: 1
       total_iters: 100 # adapted dynamically  
 
@@ -137,7 +137,7 @@ model:
   
 logger: 
   _target_: lightning.pytorch.loggers.WandbLogger
-  name: b_${trainer.overfit_batches}_pt_${d_prototypes}_${model.time_loss}_${datamodule.robots}
+  name: b_${trainer.overfit_batches}_pt_${d_prototypes}_${model.time_loss}_${datamodule.robots}_wo_aug
   version: ${now:%Y_%m_%d_%H_%M}
   project: skill_discovery_new
 
@@ -153,7 +153,7 @@ trainer:
   enable_progress_bar: true
   profiler: simple 
   default_root_dir: outputs/logs/${logger.project}
-  precision: 16-mixed
+  # precision: 16-mixed
 
 callbacks: 
   learning_rate_monitor: 

@@ -26,6 +26,7 @@ datamodule:
   window_size: 1 # > 0
   chunk_size: 1 # > 0
   crop_eye_in_hand_factor: 1
+  noise_level: 0.1
   consistent_batch: false
 
   batch_size: 1

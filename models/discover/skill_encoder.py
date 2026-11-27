@@ -65,7 +65,7 @@ class SkillEncoder(pl.LightningModule):
         self.eps = eps
         self.mag_eps = mag_eps
         self.mag_momentum_ = mag_momentum_
-        self.modalities = modalities
+        self.modalities = [m for m in modalities if m != "g_qpos"]
         self.queue_start_epochs = queue_start_epochs
         self.freeze_c_epochs = freeze_c_epochs
         self.time_loss_alpha = time_loss_alpha
@@ -99,24 +99,16 @@ class SkillEncoder(pl.LightningModule):
             FiLM_modules.append(self.FiLMTwo)
             
         if "g_qpos" in self.modalities: 
-            self.sinusoidal_embedding = SinusoidalEmbedding(self.d_model)
             self.gripperEncoder = nn.Sequential(
                 nn.Linear(self.d_model, self.d_model), 
                 nn.ReLU(), 
                 nn.Linear(self.d_model, self.d_model), 
                 nn.LayerNorm(self.d_model)
             ) 
-            
-            self.FiLMGripper = nn.Linear(1, 2 * self.d_model)
-            FiLM_modules.append(self.FiLMGripper)
+            trainable_modules.append(self.gripperEncoder)
         
         _features = self.d_model * len([m for m in self.modalities])    
-        self.downEmb = nn.Sequential(
-            nn.Linear(_features, _features), 
-            nn.ReLU(),
-            nn.Linear(_features, self.d_model), 
-            nn.LayerNorm(self.d_model)
-            )
+        self.downEmb = nn.Linear(_features, self.d_model)
         trainable_modules.append(self.downEmb)
         
         self.sequential = TransformerEncoder(**self.sequential_kwargs)
@@ -335,6 +327,15 @@ class SkillEncoder(pl.LightningModule):
         z_anc = self(**anc) 
         z_pos = self(**pos)
         
+        if  "g_qpos" in self.modalities: 
+            g_qpos = batch["g_qpos"].reshape(1, -1)
+            
+            g_anc = self.gripperEncoder(z_anc["global"]) # [n=batch_size*chunk, 1]
+            g_pos = self.gripperEncoder(z_pos["global"]) # [n=batch_size*chunk, 1]
+            
+            g_loss = 0.5 * (F.mse_loss(g_qpos, g_anc) + F.mse_loss(g_qpos, g_pos))
+            losses.append(g_loss)
+                
         if self.training and "local" in z_anc.keys(): 
             c_anc_local = self.C(z_anc["local"] ) # [n=batch_size*chunk, Optional[num_local_crops], prototypes=k]
             c_pos_local = self.C(z_pos["local"] ) # [n=batch_size*chunk, Optional[num_local_crops], prototypes=k]
@@ -479,7 +480,6 @@ class SkillEncoder(pl.LightningModule):
         self, 
         rgb_one: Optional[TensorType["batch", "chunk", "window/num_steps", "channels", "height", "width"]]=None, 
         rgb_two: Optional[TensorType["batch", "chunk", "window/num_steps", "channels", "height", "width"]]=None, 
-        g_qpos: Optional[TensorType["batch", "chunk", "window/num_steps", "1"]]=None, 
         idxs: Optional[TensorType["batch", "chunk", "window/num_steps"]]=None,
         padding_mask: Optional[TensorType["batch", "chunk", "window/num_steps"]]=None
         ) -> Dict[str, Union[TensorType["batch*chunk", "d_model"], TensorType["batch*chunk", "num_local_chunks", "d_model"]]]:
@@ -494,8 +494,7 @@ class SkillEncoder(pl.LightningModule):
             gamma_one, beta_one = self.FiLMOne(motion_delta_one).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
             
             emb_one = self.visionHead.forward_head_one(rgb_one) # [batch*chunk*window, d_model]
-            emb_one = gamma_one * emb_one[:, :-1] + beta_one # [batch*chunk, window-1, d_model]    
-            emb_one = emb_one * self.d_model ** 0.5             
+            emb_one = gamma_one * emb_one[:, :-1] + beta_one # [batch*chunk, window-1, d_model]   
             embs.append(emb_one)
             
         if "rgb_two" in self.modalities: 
@@ -504,28 +503,13 @@ class SkillEncoder(pl.LightningModule):
             motion_delta_two = emb_two[:, 1:] - emb_two[:, :-1] # [batch*chunk, window-1, 384]: temporal differences of agentview embeddings
             gamma_two, beta_two = self.FiLMTwo(motion_delta_two).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
             
-            emb_two = self.visionHead.forward_head2(rgb_two) # [batch*chunk, window, d_model]
+            emb_two = self.visionHead.forward_head_two(rgb_two) # [batch*chunk, window, d_model]
             emb_two = gamma_two * emb_two[:, :-1] + beta_two # [batch*chunk, window-1, d_model]  
-            emb_two = emb_two * self.d_model ** 0.5                     
             embs.append(emb_two) # [batch*chunk, window, d_model]
-            
-        if "g_qpos" in self.modalities: 
-            batch_size, chunk = g_qpos.shape[:2]
-            g_qpos = g_qpos.reshape(batch_size * chunk, -1, 1) # [batch*chunk, window, 1]
-            
-            motion_delta_gripper = g_qpos[:, 1:] - g_qpos[:, :-1] # [batch*chunk, window-1, 1]: temporal differences of gripper states
-            gamma_gripper, beta_gripper = self.FiLMGripper(motion_delta_gripper).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
 
-            emb_gripper = self.sinusoidal_embedding(g_qpos.reshape(-1, 1)) # [batch*chunk*window, d_model]
-            emb_gripper = self.gripperEncoder(emb_gripper) # [batch*chunk*window, d_model]
-            emb_gripper = emb_gripper.reshape(batch_size * chunk, -1, self.d_model) # [batch*chunk, window, d_model]
-
-            emb_gripper = gamma_gripper * emb_gripper[:, :-1] + beta_gripper # [batch*chunk, window-1, d_model]
-            emb_gripper = emb_gripper * self.d_model ** 0.5  
-            embs.append(emb_gripper)
-
-        emb = torch.cat(embs, dim=-1) # [batch*chunk, window-1, Union[self.d_model, 2 * self.d_model, 3 * self.d_model]]
+        emb = torch.cat(embs, dim=-1) # [batch*chunk, window-1, Union[self.d_model, 2 * self.d_model]
         emb = self.downEmb(emb) # [batch*chunk, window-1, d_model]
+        emb = emb * self.d_model ** 0.5
             
         emb = self.sequential(emb, idxs=idxs, padding_mask=padding_mask) # [batch*chunk, d_model]
         z_global = F.normalize(emb, dim=-1) # [batch*chunk, d_model]

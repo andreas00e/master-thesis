@@ -28,16 +28,16 @@ class ContrastiveHeadDINOv2(nn.Module):
         self.mid_channels = max(64, self.cnn_dim // 2)
 
         self.spatial_net = nn.Sequential(
+            nn.BatchNorm2d(self.in_channels),
             nn.Conv2d(self.in_channels, self.mid_channels, kernel_size=1, bias=False),
-            nn.GroupNorm(num_groups=8, num_channels=self.mid_channels),
             nn.GELU(),
 
             nn.Conv2d(self.mid_channels, self.mid_channels, kernel_size=3, padding=1, groups=self.mid_channels, bias=False),
-            nn.GroupNorm(num_groups=8, num_channels=self.mid_channels),
+            nn.BatchNorm2d(self.mid_channels),
             nn.GELU(),
 
             nn.Conv2d(self.mid_channels, self.cnn_dim, kernel_size=3, stride=2, padding=1, bias=False),
-            nn.GroupNorm(num_groups=16, num_channels=self.cnn_dim),
+            nn.BatchNorm2d(self.cnn_dim),
             nn.GELU(),
 
             nn.AdaptiveAvgPool2d((1, 1)),
@@ -52,6 +52,7 @@ class ContrastiveHeadDINOv2(nn.Module):
             nn.Dropout(self.dropout),
             nn.Linear(fused_dim, self.hidden_dim, bias=False),
             nn.GELU(),
+            nn.BatchNorm1d(self.hidden_dim),
             nn.Linear(self.hidden_dim, self.out_dim, bias=False), 
             nn.LayerNorm(self.out_dim)
         )

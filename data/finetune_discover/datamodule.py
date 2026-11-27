@@ -32,7 +32,7 @@ class MimicGenRobotDataModule(pl.LightningDataModule):
         window_size: int=8, 
         chunk_size: int=1, 
         crop_eye_in_hand_factor: float=1.0,       
-        noise_level: float=1.0, 
+        noise_level: float=0.1, 
         consistent_batch: bool=True, 
         positive_window_size: Optional[int]=None,
         negative_window_size: Optional[int]=None,  
