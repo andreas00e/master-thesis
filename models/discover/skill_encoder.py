@@ -32,7 +32,6 @@ class SkillEncoder(pl.LightningModule):
         d_model: int, 
         num_plot: int, 
         ema_alpha: float, 
-        eps: float,
         modalities: list[str], 
         queue_start_epochs: int, 
         freeze_c_epochs: int, 
@@ -124,7 +123,7 @@ class SkillEncoder(pl.LightningModule):
 
         self.queue = FIFOQueue(**self.queue_kwargs)
         self.sinkhorn = Sinkhorn(**self.sinkhorn_kwargs)
-        self.tsne = Visualize(self.tsne_kwargs)
+        self.tsne = Visualize(self.tsne_kwargs) # TODO: make legend of plot nicer
     
         self._c_val = []
         self._target_val = []
@@ -456,7 +455,7 @@ class SkillEncoder(pl.LightningModule):
         
         if self.logger is not None: 
             self.log_dict(
-                {
+    
                     **{f"{stage}/loss_{k}": v.detach() for k, v in swav_losses.items()},
                     f"{stage}/loss": loss.detach(),
                 },
@@ -481,22 +480,20 @@ class SkillEncoder(pl.LightningModule):
         z = {}
         
         if "rgb_one" in self.modalities: 
-            emb_one = self.visionHead.forward_dino(rgb_one) # [batch*chunk, window, embed_dim]: DinoV2 embeddings of robot_0_eye_in_hand images
+            emb_one, cls_one = self.visionHead(rgb_one, "one") # [batch*chunk, window, embed_dim]: DinoV2 embeddings of robot_0_eye_in_hand images
             
-            motion_delta_one = emb_one[:, 1:] - emb_one[:, :-1] # [batch*chunk, window-1, embed_dim]: temporal differences of robot_0_eye_in_hand embeddings
+            motion_delta_one = cls_one[:, 1:] - cls_one[:, :-1] # [batch*chunk, window-1, embed_dim]: temporal differences of robot_0_eye_in_hand embeddings
             gamma_one, beta_one = self.FiLMOne(motion_delta_one).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
             
-            emb_one = self.visionHead.forward_head_one(rgb_one) # [batch*chunk*window, d_model]
             emb_one = gamma_one * emb_one[:, :-1] + beta_one # [batch*chunk, window-1, d_model]   
             embs.append(emb_one)
             
         if "rgb_two" in self.modalities: 
-            emb_two = self.visionHead.forward_dino(rgb_two) # [batch*chunk, window, embed_dim]: DinoV2 embeddings of agentview images 
+            emb_two, cls_two = self.visionHead(rgb_two, "two") # [batch*chunk, window, embed_dim]: DinoV2 embeddings of agentview images 
             
-            motion_delta_two = emb_two[:, 1:] - emb_two[:, :-1] # [batch*chunk, window-1, embed_dim]: temporal differences of agentview embeddings
+            motion_delta_two = cls_two[:, 1:] - cls_two[:, :-1] # [batch*chunk, window-1, embed_dim]: temporal differences of agentview embeddings
             gamma_two, beta_two = self.FiLMTwo(motion_delta_two).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
             
-            emb_two = self.visionHead.forward_head_two(rgb_two) # [batch*chunk, window, d_model]
             emb_two = gamma_two * emb_two[:, :-1] + beta_two # [batch*chunk, window-1, d_model]  
             embs.append(emb_two) # [batch*chunk, window, d_model]
 
