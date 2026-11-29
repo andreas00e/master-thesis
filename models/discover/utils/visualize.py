@@ -22,6 +22,18 @@ ROBOT_DICT = {
     3: "ur5e"
 }
 
+TASK_EDGE_COLORS = {
+    "square": "black",
+    "threading": "cyan"
+}
+
+ROBOT_MARKERS = {
+    "iiwa": "o",
+    "panda": "s",
+    "sawyer": "^",
+    "ur5e": "D"
+}
+
 
 class Visualize(): 
     def __init__(
@@ -31,8 +43,7 @@ class Visualize():
         
         self.tsne_kwargs = tsne_kwargs
         self.tsne = TSNE(**self.tsne_kwargs)
-        
-        
+           
     def plot_(
         self, 
         x: TensorType["n", "k"],
@@ -66,35 +77,62 @@ class Visualize():
             "task": pd.Series(task.astype(int)).map(TASK_DICT).fillna(pd.Series(task.astype(int)).astype(str)),
             "robot": pd.Series(robot.astype(int)).map(ROBOT_DICT).fillna(pd.Series(robot.astype(int)).astype(str))
             })
+
+        s_min, s_max = 10, 100 # match marker size range to prior sizes=(10, 100)
+        idx_span = df["idxs"].max() - df["idxs"].min()
+        if idx_span > 0:
+            df["marker_size"] = s_min + ((df["idxs"] - df["idxs"].min()) / idx_span) * (s_max - s_min)
+        else:
+            df["marker_size"] = (s_min + s_max) / 2.0
+
+        fallback_markers = ["o", "s", "^", "D", "v", "P", "X", "*"]
+        unique_robots = df["robot"].unique()
+        robot_marker_map = {
+            rob: ROBOT_MARKERS.get(rob, fallback_markers[i % len(fallback_markers)])
+            for i, rob in enumerate(unique_robots)
+        }
          
-        fig, ax = plt.subplots(figsize=(10, 6))        
-        ax = sns.scatterplot(
-            data=df, 
-            x="x",
-            y="y", 
-            hue=df.index, 
-            palette=list(rgba_colors),
-            size="idxs", 
-            style="robot", 
-            sizes=(10, 100), 
-            edgecolor="none", 
-            ax=ax
+        fig, ax = plt.subplots(figsize=(10, 6))
+        for rob in unique_robots:
+            rob_mask = (df["robot"] == rob).values
+            sub_df = df[rob_mask]
+            sub_rgba = rgba_colors[rob_mask]
+            sub_edgecolors = sub_df["task"].map(TASK_EDGE_COLORS).fillna("gray").tolist()
+
+            ax.scatter(
+                sub_df["x"],
+                sub_df["y"],
+                c=sub_rgba,
+                s=sub_df["marker_size"],
+                marker=robot_marker_map[rob],
+                edgecolors=sub_edgecolors,
+                linewidths=1.2,
             )
-        
-        handles, texts = ax.get_legend_handles_labels()
-        n_samples = len(df)
-        kept_handles = handles[n_samples + 1 :]
-        kept_texts = texts[n_samples + 1 :]
 
         label_handles = [
-            Line2D([], [], marker="o", linestyle="None", color=color_map[l], label=str(l))
+            Line2D([], [], marker="o", linestyle="None", markerfacecolor=color_map[l], markeredgecolor="none", markersize=8, label=str(l))
             for l in unique_labels
         ]
         label_title = [Line2D([], [], linestyle="None", label="label")]
 
+        task_handles = [
+            Line2D([], [], marker="o", linestyle="None", markerfacecolor="none", markeredgecolor=TASK_EDGE_COLORS.get(t, "gray"), markeredgewidth=1.5, markersize=8, label=str(t))
+            for t in df["task"].unique()
+        ]
+        task_title = [Line2D([], [], linestyle="None", label="task")]
+
+        robot_handles = [
+            Line2D([], [], marker=robot_marker_map[rob], linestyle="None", markerfacecolor="gray", markeredgecolor="none", markersize=8, label=str(rob))
+            for rob in unique_robots
+        ]
+        robot_title = [Line2D([], [], linestyle="None", label="robot")]
+
+        all_handles = label_title + label_handles + task_title + task_handles + robot_title + robot_handles
+        all_labels = [h.get_label() for h in all_handles]
+
         ax.legend(
-            handles=label_title + label_handles + kept_handles,
-            labels=["label"] + [str(l) for l in unique_labels] + kept_texts,
+            handles=all_handles,
+            labels=all_labels,
             loc="upper left",
             bbox_to_anchor=(1.02, 1),
             ncol=2,
