@@ -326,7 +326,19 @@ class SkillEncoder(pl.LightningModule):
             g_pos = self.gripperDecoder(x_pos) # [n=batch_size*chunk, window, 1]
 
             g_loss = (F.mse_loss(g_qpos, g_anc) + F.mse_loss(g_qpos, g_pos)).mean()
-            losses.append(g_loss)
+            
+            if self.logger is not None: 
+                self.log_dict(
+                    {
+                        f"{stage}/gripper_loss": g_loss.detach.cpu()
+                    },
+                    prog_bar=False,
+                    logger=True, 
+                    on_step=(stage=="train"),
+                    on_epoch=True,
+                    sync_dist=True
+                )
+                losses.append(g_loss)
                 
         if self.training and "local" in z_anc.keys(): 
             c_anc_local = self.C(z_anc["local"] ) # [n=batch_size*chunk, Optional[num_local_crops], prototypes=k]
@@ -355,7 +367,6 @@ class SkillEncoder(pl.LightningModule):
             # Perform sinkhorn on all targets; take only the current ones to perform any downstream tasks
             q = {k: self.sinkhorn(v)[:sinkhorn_step] for k, v in scores.items()} # [batch_size || batch_size * chunk, k] (each): targets
 
-        p = {k: F.softmax(v / self.prototype_kwargs.tau, dim=-1) for k, v in c.items()} # [n, k]: predictions
         log_p = {k: F.log_softmax(v / self.prototype_kwargs.tau, dim=-1) for k, v in c.items()} # [n, k]: predictions
               
         if self.logger is not None: 
@@ -367,10 +378,10 @@ class SkillEncoder(pl.LightningModule):
                     prototype_fraction = prototype_counts / _n # [k]
                     prototype_fraction_soft = q["anc_global"].sum(dim=0) / q["anc_global"].sum() # [k]
 
-                    prediction_assignments = p["anc_global"].argmax(dim=-1) # [n]
+                    prediction_assignments = log_p.exp()["anc_global"].argmax(dim=-1) # [n]
                     prediction_counts = torch.bincount(prediction_assignments, minlength=k)
                     prediction_fraction = prediction_counts / _n # [k]                   
-                    prediction_fraction_soft = p["anc_global"].sum(dim=0) / p["anc_global"].sum() # [k]
+                    prediction_fraction_soft = log_p.exp()["anc_global"].sum(dim=0) / log_p.exp()["anc_global"].sum() # [k]
                 
                     top_prototype_fraction = prototype_fraction.max()
                     top_prediction_fraction = prediction_fraction.max() 
@@ -379,7 +390,7 @@ class SkillEncoder(pl.LightningModule):
                     prototype_entropy = -(prototype_mean*(prototype_mean+1e-8).log()).sum() # []
                     prototype_perplexity_fraction = prototype_entropy.exp() / k # []
                     
-                    prediction_mean = p["anc_global"].float().mean(dim=0) # [k]
+                    prediction_mean = log_p.exp()["anc_global"].float().mean(dim=0) # [k]
                     prediction_entropy = - (prediction_mean * (prediction_mean + 1e-8).log()).sum() # []
                     prediction_perplexity_fraction = prediction_entropy.exp() / k # []
                     
@@ -391,7 +402,7 @@ class SkillEncoder(pl.LightningModule):
                     sim = z_anc["global"][::step] @ z_anc["global"][::step].T # [n, n]
                     off_diag_similarity = (sim.sum() - sim.diagonal().sum()) / (sim.shape[0] * (sim.shape[0] - 1))
                     z_std = z_anc["global"].std(dim=0).mean()                                    
-                    per_prediction_sample_entropy = (-(p["anc_global"] * log_p["anc_global"])).sum(dim=-1).mean() / math.log(k) # normalized per sample entropy                      
+                    per_prediction_sample_entropy = (-(log_p.exp()["anc_global"] * log_p["anc_global"])).sum(dim=-1).mean() / math.log(k) # normalized per sample entropy                      
                             
                     self.log_dict({
                         f"{stage}/top_prototype_fraction": top_prototype_fraction, 
@@ -459,6 +470,7 @@ class SkillEncoder(pl.LightningModule):
                 {
                     **{f"{stage}/loss_{k}": v.detach() for k, v in swav_losses.items()},
                     f"{stage}/loss": loss.detach(),
+                    
                 },
                 prog_bar=True,
                 logger=True, 
