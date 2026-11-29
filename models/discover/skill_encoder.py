@@ -310,8 +310,8 @@ class SkillEncoder(pl.LightningModule):
         c = {}
         
         batch_size, chunk = batch[next(iter(batch))].shape[:2] # n=batch_size*chunk
-        step = chunk if self.timeLoss == "smoothing" else 1
-        sinkhorn_step  = batch_size if self.timeLoss == "smoothing" else batch_size * chunk
+        step = chunk if self.time_loss == "smoothing" else 1
+        sinkhorn_step  = batch_size if self.time_loss == "smoothing" else batch_size * chunk
         
         anc = {k: v for k, v in batch.items() if k in [m for m in self.modalities if m != "g_qpos"]}
         pos = {k.removesuffix("_pos"): v for k, v in batch.items() if k != "g_qpos" and k.endswith("_pos") and k.removesuffix("_pos") in [m for m in self.modalities if m != "g_qpos"]}
@@ -377,16 +377,16 @@ class SkillEncoder(pl.LightningModule):
                     
                     prototype_mean = q["anc_global"].float().mean(dim=0) # [k]
                     prototype_entropy = -(prototype_mean*(prototype_mean+1e-8).log()).sum() # []
-                    prototype_perplexity_fraction = prototype_entropy.exp()/k # []
+                    prototype_perplexity_fraction = prototype_entropy.exp() / k # []
                     
                     prediction_mean = p["anc_global"].float().mean(dim=0) # [k]
-                    prediction_entropy = -(prediction_mean*(prediction_mean+1e-8).log()).sum() # []
-                    prediction_perplexity_fraction = prediction_entropy.exp()/k # []
+                    prediction_entropy = - (prediction_mean * (prediction_mean + 1e-8).log()).sum() # []
+                    prediction_perplexity_fraction = prediction_entropy.exp() / k # []
                     
                     if stage == "train":
                         self.prediction_usage_ema.mul_(self.ema_alpha).add_((1 - self.ema_alpha) * prediction_fraction.to(self.device))  # [k]   
                     # Sum of prototypes whose estimated moving average is smaller than a thenth of the uniform case             
-                    num_dead_predictions = (self.prediction_usage_ema < 0.1/k).float().sum() # []
+                    num_dead_predictions = (self.prediction_usage_ema < 0.1 / k).float().sum() # []
                     
                     sim = z_anc["global"][::step] @ z_anc["global"][::step].T # [n, n]
                     off_diag_similarity = (sim.sum() - sim.diagonal().sum()) / (sim.shape[0] * (sim.shape[0] - 1))
@@ -404,8 +404,8 @@ class SkillEncoder(pl.LightningModule):
                         f"{stage}/z_std": z_std,             
                        
                     },
-                    logger=True, 
                     prog_bar=False,
+                    logger=True, 
                     on_step=(stage=="train"),
                     on_epoch=True,
                     sync_dist=True
@@ -429,11 +429,12 @@ class SkillEncoder(pl.LightningModule):
                 self.log_dict({
                     f"{stage}/{self.timeLoss.__class__.__name__}": time_loss.detach()
                     },
-                    logger=True, 
                     prog_bar=True,
-                    on_step=(stage == "train"),
+                    logger=True, 
+                    on_step=(stage=="train"),
                     on_epoch=True,
-                    sync_dist=True
+                    sync_dist=True, 
+                    batch_size=batch_size
                 )
 
         swav_losses = {}
@@ -455,15 +456,16 @@ class SkillEncoder(pl.LightningModule):
         
         if self.logger is not None: 
             self.log_dict(
-    
+                {
                     **{f"{stage}/loss_{k}": v.detach() for k, v in swav_losses.items()},
                     f"{stage}/loss": loss.detach(),
                 },
-                logger=True, 
                 prog_bar=True,
-                on_step=(stage == "train"), 
+                logger=True, 
+                on_step=(stage=="train"), 
                 on_epoch=True,
-                sync_dist=True
+                sync_dist=True, 
+                batch_size=batch_size
             )
             
         return loss
