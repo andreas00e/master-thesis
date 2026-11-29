@@ -27,6 +27,9 @@ class FIFOQueue(nn.Module):
         self.capacity = capacity
         self.feature_dim = feature_dim
         
+        self._write_idx = 0
+        self._num_elements = 0
+        
         self.register_buffer("queue", torch.zeros(size=(self.num_modalities, self.capacity, self.feature_dim), dtype=dtype, device=device))
         self.register_buffer("write_idx", torch.tensor(0, dtype=torch.long, device=device))
         self.register_buffer("queue_elements", torch.tensor(0,  dtype=torch.long, device=device))
@@ -47,8 +50,7 @@ class FIFOQueue(nn.Module):
         if num_elements == 0: 
             return
         
-        write_idx = self.write_idx.item()
-        queue_elements = self.queue_elements.item()
+        write_idx = self._write_idx
 
         # Queue is not full yet => input fits into queue entirely 
         # or
@@ -63,13 +65,15 @@ class FIFOQueue(nn.Module):
             self.queue[:, write_idx:].copy_(x[:, :first_part]) 
             self.queue[:, :second_part].copy_(x[:, first_part:])
             
-        self.write_idx.copy_((write_idx + num_elements) % self.capacity)
-        self.queue_elements.copy_(min(self.capacity, queue_elements + num_elements))
+        self._write_idx = (write_idx + num_elements) % self.capacity
+        self._num_elements = min(self.capacity, self._num_elements + num_elements)
+        self.write_idx.fill_(self._write_idx)
+        self.queue_elements.fill_(self._num_elements)
     
     @torch.no_grad()
     def get(self) -> torch.Tensor: 
-        write_idx = int(self.write_idx.item())
-        queue_elements = int(self.queue_elements.item())
+        write_idx = self._write_idx
+        queue_elements = self._num_elements
         
         if self.is_full: 
             first_part = self.queue[:, write_idx:]
@@ -80,10 +84,17 @@ class FIFOQueue(nn.Module):
     
     @property
     def is_full(self) -> bool: 
-        return int(self.queue_elements.item()) == self.capacity
+        return self._num_elements == self.capacity
     
     @torch.no_grad()
     def reset(self) -> None:
         self.queue.zero_()
         self.write_idx.zero_()
         self.queue_elements.zero_()
+        self._write_idx = 0
+        self._num_elements = 0
+        
+    def _load_from_state_dict(self, state_dict, prefix, *args, **kwargs):
+        super()._load_from_state_dict(state_dict, prefix, *args, **kwargs)
+        self._write_idx = int(self.write_idx.item())
+        self._num_elements = int(self.queue_elements.item())

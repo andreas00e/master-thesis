@@ -109,7 +109,7 @@ class MimicGenRobotDataset(Dataset):
         return len(self.demo_map)
     
     def __getitem__(self, idx: int) -> Dict[str, torch.Tensor]: 
-        generator = None if self.stage == "fit" else torch.Generator().manual_seed(self.seed + idx)
+        generator = torch.Generator().manual_seed(self.seed + idx)
 
         file_path, demo, _ = self.demo_map[idx]
         hf = self._get_hdf5_handle(file_path)

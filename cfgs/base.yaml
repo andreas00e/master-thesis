@@ -5,9 +5,11 @@ d_model: 64
 seed: 42
 
 # cwd: /content/drive/MyDrive
-cwd: /home/ehre/Documents
-data_dir: ${cwd}/imports/mimicgen/datasets/robot
-meta_dir: ${cwd}/master-thesis/data/metadata
+# cwd: /home/ehre/Documents
+# data_dir: ${cwd}/imports/mimicgen/datasets/robot
+data_dir: /workspace/folder
+# meta_dir: ${cwd}/master-thesis/data/metadata
+meta_dir: /root/master-thesis/data/metadata/
 
 datamodule: 
   _target_: data.finetune_discover.datamodule.MimicGenRobotDataModule

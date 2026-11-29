@@ -2,8 +2,8 @@ defaults:
   - base 
   - _self_ 
 
-d_model: 128
-d_prototypes: 8
+d_model: 512
+d_prototypes: 24
 time_loss: contrastive # smoothing, contrastive, no_time_loss, null 
 
 datamodule: 
@@ -24,15 +24,12 @@ datamodule:
     - to_dtype_cnn
   contrastive_transforms: true 
 
-  robots: 
-    # - iiwa 
-    # - panda
-  tasks: 
-    - square 
+  robots: ~
+  tasks: ~
 
   window_size: 9 # 8+1 in dataloading 
   consistent_batch: true
-  batch_size: 32
+  batch_size: 256
   positive_window_size: 4
   negative_window_size: 36  
                     
@@ -53,22 +50,22 @@ model:
     - rgb_two 
     - g_qpos
 
-  queue_start_epochs: 15000
-  freeze_c_epochs: 0
+  queue_start_epochs: 500
+  freeze_c_epochs: 300
 
   time_loss: ${time_loss} # smoothing, contrastive, false
   time_loss_alpha: 0.5
   temp_time_contrastive: 0.1
 
   visionEncoder_kwargs: 
-    repo_or_dir: ${cwd}/imports/dinov2
+    # repo_or_dir: ${cwd}/imports/dinov2
     model_name: vits14
   
   head_kwargs: 
     in_channels: 384
-    out_dim: 128
     cnn_dim: 128
     hidden_dim: 256
+    out_dim: ${d_model}
     dropout: 0.1
   
   sequential_kwargs: 
@@ -76,12 +73,11 @@ model:
       d_model:  ${d_model}
       nhead: 4 
       dim_feedforward: ${d_model}
-      dropout: 0
       batch_first: true
       norm_first: true
 
     transformer_encoder_kwargs:
-      num_layers: 2
+      num_layers: 16
       enable_nested_tensor: false 
       mask_check: false
 
@@ -107,7 +103,7 @@ model:
     warmup_percentage: 0.1
 
     linear:  
-      start_factor: 1 # 1e-3
+      start_factor: 1e-3
       end_factor: 1
       total_iters: 100 # adapted dynamically  
 
@@ -133,7 +129,7 @@ model:
   
 logger: 
   _target_: lightning.pytorch.loggers.WandbLogger
-  name: b_${trainer.overfit_batches}_pt_${d_prototypes}_${model.time_loss}_${datamodule.robots}_wo_aug
+  name: prototype_${d_prototypes}_batch_${datamodule.batch_size}_${model.time_loss}
   version: ${now:%Y_%m_%d_%H_%M}
   project: skill_discovery_new
 
@@ -149,7 +145,6 @@ trainer:
   enable_progress_bar: true
   profiler: simple 
   default_root_dir: outputs/logs/${logger.project}
-  # precision: 16-mixed
 
 callbacks: 
   learning_rate_monitor: 
