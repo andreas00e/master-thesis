@@ -24,7 +24,6 @@ from models.discover.utils.visualize import Visualize
 from models.utils.aux_models import TransformerEncoder
 from models.utils.dino_utils import DualInputIndependentHeadsModel
 from models.utils.loss import TimeContrastiveLoss, TimeSmoothingLoss
-from models.utils.utils import SinusoidalEmbedding
 
 
 class SkillEncoder(pl.LightningModule): 
@@ -32,11 +31,8 @@ class SkillEncoder(pl.LightningModule):
         self, 
         d_model: int, 
         num_plot: int, 
-        num_local_chunk: Optional[int], 
         ema_alpha: float, 
         eps: float,
-        mag_eps: float,
-        mag_momentum_: float, 
         modalities: list[str], 
         queue_start_epochs: int, 
         freeze_c_epochs: int, 
@@ -60,14 +56,11 @@ class SkillEncoder(pl.LightningModule):
         
         self.d_model = d_model
         self.num_plot = num_plot
-        self.num_local_chunk = num_local_chunk
         self.ema_alpha = ema_alpha
-        self.eps = eps
-        self.mag_eps = mag_eps
-        self.mag_momentum_ = mag_momentum_
-        self.modalities = [m for m in modalities if m != "g_qpos"]
+        self.modalities = modalities
         self.queue_start_epochs = queue_start_epochs
         self.freeze_c_epochs = freeze_c_epochs
+        self.time_loss = time_loss
         self.time_loss_alpha = time_loss_alpha
         self.temp_time_contrastive = temp_time_contrastive
         self.visionEncoder_kwargs = visionEncoder_kwargs
@@ -88,46 +81,46 @@ class SkillEncoder(pl.LightningModule):
             self.head_kwargs if "rgb_one" in self.modalities else None, 
             self.head_kwargs if "rgb_two" in self.modalities else None
         )
-        trainable_modules.append(self.visionHead)
+        
+        self.embed_dim = self.visionHead.backbone.model.embed_dim
 
         if "rgb_one" in self.modalities: 
-            self.FiLMOne = nn.Linear(384, 2 * self.d_model)
+            trainable_modules.append(self.visionHead.head_one)
+            
+            self.FiLMOne = nn.Linear(self.embed_dim, 2 * self.d_model)
             FiLM_modules.append(self.FiLMOne)
             
         if "rgb_two" in self.modalities: 
-            self.FiLMTwo = nn.Linear(384, 2 * self.d_model)
+            trainable_modules.append(self.visionHead.head_two)
+            
+            self.FiLMTwo = nn.Linear(self.embed_dim, 2 * self.d_model)
             FiLM_modules.append(self.FiLMTwo)
             
         if "g_qpos" in self.modalities: 
-            self.gripperEncoder = nn.Sequential(
+            self.gripperDecoder = nn.Sequential(
                 nn.Linear(self.d_model, self.d_model), 
                 nn.ReLU(), 
-                nn.Linear(self.d_model, self.d_model), 
-                nn.LayerNorm(self.d_model)
+                nn.Linear(self.d_model, 1), 
             ) 
-            trainable_modules.append(self.gripperEncoder)
+            trainable_modules.append(self.gripperDecoder)
         
-        _features = self.d_model * len([m for m in self.modalities])    
+        _features = self.d_model * len([m for m in self.modalities if m != "g_qpos"])    
         self.downEmb = nn.Linear(_features, self.d_model)
         trainable_modules.append(self.downEmb)
         
         self.sequential = TransformerEncoder(**self.sequential_kwargs)
+        assert prototype_kwargs.model.bias is False, "The prototype linear layer must not have a bias!"        
         self.C = nn.Linear(**self.prototype_kwargs.model) # [k, d_model]
-        assert prototype_kwargs.model.bias is False, "The prototype linear layer must not have a bias!"
         
-        if time_loss == "contrastive": 
-            self.time_loss = TimeContrastiveLoss(self.temp_time_contrastive)
-        elif time_loss == "smoothing": 
-            self.time_loss = TimeSmoothingLoss()
+        if self.time_loss == "contrastive": 
+            self.timeLoss = TimeContrastiveLoss(self.temp_time_contrastive)
+        elif self.time_loss == "smoothing": 
+            self.timeLoss = TimeSmoothingLoss()
         else: 
-            self.time_loss = None
+            self.timeLoss = None
         
         k = self.prototype_kwargs.model.out_features
         self.register_buffer("prediction_usage_ema", torch.full((k, ), 1.0 / k)) # [k]  
-        self.register_buffer("mag_mean", torch.zeros(1))
-        self.register_buffer("mag_var", torch.ones(1))
-        self.register_buffer("mag_init", torch.zeros(1, dtype=torch.bool))
-        self.register_buffer("mag_momentum", torch.tensor(self.mag_momentum_))
 
         self.queue = FIFOQueue(**self.queue_kwargs)
         self.sinkhorn = Sinkhorn(**self.sinkhorn_kwargs)
@@ -318,22 +311,22 @@ class SkillEncoder(pl.LightningModule):
         c = {}
         
         batch_size, chunk = batch[next(iter(batch))].shape[:2] # n=batch_size*chunk
-        step = chunk if self.time_loss == "smoothing" else 1
-        sinkhorn_step  = batch_size if self.time_loss == "smoothing" else batch_size * chunk
+        step = chunk if self.timeLoss == "smoothing" else 1
+        sinkhorn_step  = batch_size if self.timeLoss == "smoothing" else batch_size * chunk
         
-        anc = {k: v for k, v in batch.items() if k in self.modalities}
-        pos = {k.removesuffix("_pos"): v for k, v in batch.items() if k.endswith("_pos") and k.removesuffix("_pos") in self.modalities}
+        anc = {k: v for k, v in batch.items() if k in [m for m in self.modalities if m != "g_qpos"]}
+        pos = {k.removesuffix("_pos"): v for k, v in batch.items() if k != "g_qpos" and k.endswith("_pos") and k.removesuffix("_pos") in [m for m in self.modalities if m != "g_qpos"]}
         
-        z_anc = self(**anc) 
-        z_pos = self(**pos)
+        z_anc, x_anc = self(**anc) 
+        z_pos, x_pos = self(**pos)
         
         if  "g_qpos" in self.modalities: 
-            g_qpos = batch["g_qpos"].reshape(1, -1)
+            g_qpos = batch["g_qpos"].reshape(batch_size*chunk, -1, 1)[:, :-1] # [n=batch_size*chunk, window, 1]
             
-            g_anc = self.gripperEncoder(z_anc["global"]) # [n=batch_size*chunk, 1]
-            g_pos = self.gripperEncoder(z_pos["global"]) # [n=batch_size*chunk, 1]
-            
-            g_loss = 0.5 * (F.mse_loss(g_qpos, g_anc) + F.mse_loss(g_qpos, g_pos))
+            g_anc = self.gripperDecoder(x_anc) # [n=batch_size*chunk, window, 1]
+            g_pos = self.gripperDecoder(x_pos) # [n=batch_size*chunk, window, 1]
+
+            g_loss = (F.mse_loss(g_qpos, g_anc) + F.mse_loss(g_qpos, g_pos)).mean()
             losses.append(g_loss)
                 
         if self.training and "local" in z_anc.keys(): 
@@ -427,15 +420,15 @@ class SkillEncoder(pl.LightningModule):
                         "train/prediction_soft_usage": self._proto_bar(prediction_fraction_soft, "prototype_id", "fraction", "Prototype Usage (soft, predictions)"),
                     })
         
-        if self.time_loss is not None: 
+        if self.timeLoss is not None: 
             t_one = z_anc["global"].reshape(batch_size, chunk, -1) # [batch, chunk, d_model]
-            time_loss = self.time_loss(t_one) # []
+            time_loss = self.timeLoss(t_one) # []
             time_loss = time_loss * self.time_loss_alpha
             losses.append(time_loss) # []
             
             if self.logger is not None: 
                 self.log_dict({
-                    f"{stage}/{self.time_loss.__class__.__name__}": time_loss.detach()
+                    f"{stage}/{self.timeLoss.__class__.__name__}": time_loss.detach()
                     },
                     logger=True, 
                     prog_bar=True,
@@ -488,9 +481,9 @@ class SkillEncoder(pl.LightningModule):
         z = {}
         
         if "rgb_one" in self.modalities: 
-            emb_one = self.visionHead.forward_dino(rgb_one) # [batch*chunk, window, 384]: DinoV2 embeddings of robot_0_eye_in_hand images
+            emb_one = self.visionHead.forward_dino(rgb_one) # [batch*chunk, window, embed_dim]: DinoV2 embeddings of robot_0_eye_in_hand images
             
-            motion_delta_one = emb_one[:, 1:] - emb_one[:, :-1] # [batch*chunk, window-1, 384]: temporal differences of robot_0_eye_in_hand embeddings
+            motion_delta_one = emb_one[:, 1:] - emb_one[:, :-1] # [batch*chunk, window-1, embed_dim]: temporal differences of robot_0_eye_in_hand embeddings
             gamma_one, beta_one = self.FiLMOne(motion_delta_one).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
             
             emb_one = self.visionHead.forward_head_one(rgb_one) # [batch*chunk*window, d_model]
@@ -498,9 +491,9 @@ class SkillEncoder(pl.LightningModule):
             embs.append(emb_one)
             
         if "rgb_two" in self.modalities: 
-            emb_two = self.visionHead.forward_dino(rgb_two) # [batch*chunk, window, 384]: DinoV2 embeddings of agentview images 
+            emb_two = self.visionHead.forward_dino(rgb_two) # [batch*chunk, window, embed_dim]: DinoV2 embeddings of agentview images 
             
-            motion_delta_two = emb_two[:, 1:] - emb_two[:, :-1] # [batch*chunk, window-1, 384]: temporal differences of agentview embeddings
+            motion_delta_two = emb_two[:, 1:] - emb_two[:, :-1] # [batch*chunk, window-1, embed_dim]: temporal differences of agentview embeddings
             gamma_two, beta_two = self.FiLMTwo(motion_delta_two).chunk(2, dim=-1) # [batch*chunk, window-1, d_model] (each)
             
             emb_two = self.visionHead.forward_head_two(rgb_two) # [batch*chunk, window, d_model]
@@ -511,8 +504,8 @@ class SkillEncoder(pl.LightningModule):
         emb = self.downEmb(emb) # [batch*chunk, window-1, d_model]
         emb = emb * self.d_model ** 0.5
             
-        emb = self.sequential(emb, idxs=idxs, padding_mask=padding_mask) # [batch*chunk, d_model]
+        emb, x = self.sequential(emb, idxs=idxs, padding_mask=padding_mask) # [batch*chunk, d_model]
         z_global = F.normalize(emb, dim=-1) # [batch*chunk, d_model]
         z["global"] = z_global
             
-        return z
+        return z, x

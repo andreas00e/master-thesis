@@ -87,7 +87,8 @@ class DinoV2(nn.Module):
             )
         
         self.patch_size = getattr(self.model, "patch_size", 14)
-                        
+    
+    @torch.no_grad()                  
     def forward(
         self,
         x: TensorType["batch", "chunk", "window", "channels", "height", "width"], 
@@ -136,8 +137,10 @@ class DualInputIndependentHeadsModel(nn.Module):
         for p in self.backbone.parameters(): 
             p.requires_grad_(False)
         
-        self.head_one = ContrastiveHeadDINOv2(**self.head_one_kwargs)
-        self.head_two = ContrastiveHeadDINOv2(**self.head_two_kwargs)
+        if self.head_one_kwargs is not None: 
+            self.head_one = ContrastiveHeadDINOv2(**self.head_one_kwargs)
+        if self.head_two_kwargs is not None: 
+            self.head_two = ContrastiveHeadDINOv2(**self.head_two_kwargs)
         
     def train(self, mode: bool=True):
         super().train(mode)

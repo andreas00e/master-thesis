@@ -67,10 +67,9 @@ class TransformerEncoder(nn.Module):
         else:
             x = self.transformerEncoder(x) # [batch*(chunk/num_steps), 1+window, d_model]
             # x = x[:, 0, :] # [batch*(chunk/num_steps), d_model]: CLS token
-            x = x.mean(1) # [batch*(chunk/num_steps), d_model]: mean pooling 
-            x = self.head(x) # [batch*(chunk/num_steps), d_model]
-    
-        return x              
+            vision_out = x.mean(1) # [batch*(chunk/num_steps), d_model]: mean pooling 
+            vision_out = self.head(vision_out) # [batch*(chunk/num_steps), d_model]
+            return vision_out, x              
 
 class VisionEncoder(nn.Module): 
     def __init__(

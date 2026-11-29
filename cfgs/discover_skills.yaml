@@ -46,11 +46,7 @@ model:
  
   d_model: ${d_model}
   num_plot: 2000
-  num_local_chunk: 2
   ema_alpha: 0.95
-  eps: 1e-6
-  mag_eps: 1e-1
-  mag_momentum_: 0.9
   
   modalities: 
     - rgb_one
@@ -111,7 +107,7 @@ model:
     warmup_percentage: 0.1
 
     linear:  
-      start_factor: 1e-3
+      start_factor: 1 # 1e-3
       end_factor: 1
       total_iters: 100 # adapted dynamically  
 
