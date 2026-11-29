@@ -3,7 +3,6 @@ from omegaconf import DictConfig
 
 import torch
 import torch.nn as nn
-import torch.nn.functional as F
 
 from torchtyping import TensorType
 
@@ -52,7 +51,7 @@ class ContrastiveHeadDINOv2(nn.Module):
             nn.Dropout(self.dropout),
             nn.Linear(fused_dim, self.hidden_dim, bias=False),
             nn.GELU(),
-            nn.BatchNorm1d(self.hidden_dim),
+            nn.LayerNorm(self.hidden_dim),
             nn.Linear(self.hidden_dim, self.out_dim, bias=False), 
             nn.LayerNorm(self.out_dim)
         )
@@ -71,53 +70,45 @@ class ContrastiveHeadDINOv2(nn.Module):
             
         return x
 
-class DinoV2(nn.Module): 
+class DinoV2(nn.Module):
     def __init__(
-        self, 
-        repo_or_dir: str, 
-        model_name: str="vits14", 
-        ) -> None:
+        self,
+        model_name: str = "vits14",
+        pretrained: bool = True,
+        repo_or_dir: str = "facebookresearch/dinov2",
+        source: str = "github",
+    ) -> None:
         super().__init__()
-        
+
         self.model_name = model_name
         self.model = torch.hub.load(
-            repo_or_dir=repo_or_dir, 
+            repo_or_dir=repo_or_dir,
             model=f"dinov2_{self.model_name}",
-            source="local"
-            )
-        
+            pretrained=pretrained,
+            source=source,
+        )
         self.patch_size = getattr(self.model, "patch_size", 14)
-    
+
     @torch.no_grad()                  
     def forward(
         self,
         x: TensorType["batch", "chunk", "window", "channels", "height", "width"], 
-        return_features: bool, 
-        ) -> Union[Tuple[TensorType["batch*chunk*window", "384", "6", "6"], TensorType["batch*chunk*window", "384"]], TensorType["batch*chunk*window", "384"]]:
+        ) -> Tuple[TensorType["batch*chunk*window", "384", "6", "6"], TensorType["batch*chunk*window", "384"]]:
         
-        batch_size, chunk, window, _, height, width = x.shape
-        x = x.reshape(batch_size*chunk*window, *x.shape[3:]) # [batch*chunk*window, channels, height, width]
+        height, width = x.shape[-2], x.shape[-1]                   
+        x = self.model.forward_features(x)
+            
+        patch_tokens = x["x_norm_patchtokens"] # [batch*chunk*window, num_patches, feature_dim]
+        patch_tokens = patch_tokens.transpose(1, 2).reshape(
+            -1, 
+            patch_tokens.shape[-1],
+            height // self.patch_size,
+            width // self.patch_size, 
+            ) # [batch*chunk*window, 384, 6, 6]
+        
+        cls_token = x["x_norm_clstoken"] # [batch*chunk*window, 384]
                     
-        if return_features: 
-            x = self.model.forward_features(x)
-            
-            patch_tokens = x["x_norm_patchtokens"] # [batch*chunk*window, num_patches, feature_dim]
-            patch_tokens = patch_tokens.transpose(1, 2).reshape(
-                -1, 
-                patch_tokens.shape[-1],
-                height // self.patch_size,
-                width // self.patch_size, 
-                ) # [batch*chunk*window, 384, 6, 6]
-            
-            cls_token = x["x_norm_clstoken"] # [batch*chunk*window, 384]
-                        
-            return patch_tokens, cls_token
-        
-        else: 
-            x = self.model(x) # [batch*chunk*window, 384]
-            x = x.reshape(batch_size*chunk, window, -1) # [batch*chunk, window, out_channels=384]
-            
-            return x 
+        return patch_tokens, cls_token
         
 class DualInputIndependentHeadsModel(nn.Module):
     def __init__(
@@ -137,65 +128,34 @@ class DualInputIndependentHeadsModel(nn.Module):
         for p in self.backbone.parameters(): 
             p.requires_grad_(False)
         
-        if self.head_one_kwargs is not None: 
-            self.head_one = ContrastiveHeadDINOv2(**self.head_one_kwargs)
-        if self.head_two_kwargs is not None: 
-            self.head_two = ContrastiveHeadDINOv2(**self.head_two_kwargs)
+        self.head_one = ContrastiveHeadDINOv2(**self.head_one_kwargs) if self.head_one_kwargs is not None else None
+        self.head_two = ContrastiveHeadDINOv2(**self.head_two_kwargs) if self.head_two_kwargs is not None else None
         
     def train(self, mode: bool=True):
         super().train(mode)
         self.backbone.eval() 
         
         return self
-
-    def _encode(
-        self, 
-        x: TensorType["batch", "chunk", "window", "channels", "height", "width"]
-        ) -> Tuple[int, int, Tuple[TensorType["batch*chunk", "window", "d_model"]]]:
-        
-        batch_size, chunk, window = x.shape[:3]
-        x = self.backbone(x, return_features=True) # [batch*chunk*window, d_model]
     
-        return batch_size*chunk, window, x
-
-    def forward_dino(
-        self, 
-        x: TensorType["batch", "chunk", "window", "channels", "height", "width"]
-        ) -> TensorType["batch*chunk", "window", "d_model"]: 
-        
-        z = self.backbone(x, return_features=False) # [batch*chunk*window, d_model]
-            
-        return z 
-
-    def forward_head_one(
-        self, 
-        x_one: TensorType["batch", "chunk", "window", "channels", "height", "width"]
-        ) -> TensorType["batch*chunk", "window", "d_model"]:
-        
-        n, window, (patch_grid, cls_token) = self._encode(x_one)
-        z_one = self.head_one(patch_grid, cls_token) # [batch*chunk*window, d_model]
-        z_one = z_one.reshape(n, window, -1)  # [batch*chunk, window, d_model]
-        
-        return z_one
-
-    def forward_head_two(
-        self, 
-        x_two: TensorType["batch", "chunk", "window", "channels", "height", "width"]
-        ) -> TensorType["batch*chunk", "window", "d_model"]:
-        
-        n, window, (patch_grid, cls_token) = self._encode(x_two)
-        z_two = self.head_two(patch_grid, cls_token) # [batch*chunk*window, d_model]
-        z_two = z_two.reshape(n, window, -1)  # [batch*chunk, window, d_model]
-        
-        return z_two
-
     def forward(
         self, 
-        x_one: Optional[TensorType["batch", "chunk", "window", "channels", "height", "width"]]=None, 
-        x_two: Optional[TensorType["batch", "chunk", "window", "channels", "height", "width"]]=None 
-        ) -> Union[TensorType["batch*chunk", "window", "out_dim"], Tuple[TensorType["batch*chunk", "window", "out_dim"], ...], None]:
+        x: TensorType["batch", "chunk", "window", "channels", "height", "width"],
+        head: str, 
+        ) -> Tuple[TensorType["batch*chunk", "window", "d_model"], ...]:
+    
+        batch_size, chunk, window = x.shape[:3]
+        x = x.reshape(batch_size*chunk*window, *x.shape[3:]) # [batch*chunk*window, channels, height, width]
+    
+        patch_grid, cls_token = self.backbone(x)
         
-        z_one = self.forward_head_one(x_one) if x_one is not None else None
-        z_two = self.forward_head_two(x_two) if x_two is not None else None
+        if head == "one" and self.head_one is not None: 
+            z = self.head_one(patch_grid, cls_token) # [batch*chunk*window, d_model]
+        elif head == "two" and self.head_two is not None: 
+            z = self.head_two(patch_grid, cls_token) # [batch*chunk*window, d_model]
+        else:
+            raise ValueError(f"Unsupported or uninitialized head: {head!r}")
+ 
+        z = z.reshape(batch_size*chunk, window, -1)  # [batch*chunk, window, d_model]
+        cls_token = cls_token.reshape(batch_size*chunk, window, -1) # [batch*chunk, window, d_model]
         
-        return z_one, z_two
+        return z, cls_token
