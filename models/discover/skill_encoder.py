@@ -330,7 +330,7 @@ class SkillEncoder(pl.LightningModule):
             if self.logger is not None: 
                 self.log_dict(
                     {
-                        f"{stage}/gripper_loss": g_loss.detach.cpu()
+                        f"{stage}/gripper_loss": g_loss.detach()
                     },
                     prog_bar=False,
                     logger=True, 
@@ -378,10 +378,10 @@ class SkillEncoder(pl.LightningModule):
                     prototype_fraction = prototype_counts / _n # [k]
                     prototype_fraction_soft = q["anc_global"].sum(dim=0) / q["anc_global"].sum() # [k]
 
-                    prediction_assignments = log_p.exp()["anc_global"].argmax(dim=-1) # [n]
+                    prediction_assignments = log_p["anc_global"].argmax(dim=-1) # [n]
                     prediction_counts = torch.bincount(prediction_assignments, minlength=k)
                     prediction_fraction = prediction_counts / _n # [k]                   
-                    prediction_fraction_soft = log_p.exp()["anc_global"].sum(dim=0) / log_p.exp()["anc_global"].sum() # [k]
+                    prediction_fraction_soft = log_p["anc_global"].exp().sum(dim=0) / log_p["anc_global"].exp().sum() # [k]
                 
                     top_prototype_fraction = prototype_fraction.max()
                     top_prediction_fraction = prediction_fraction.max() 
@@ -390,7 +390,7 @@ class SkillEncoder(pl.LightningModule):
                     prototype_entropy = -(prototype_mean*(prototype_mean+1e-8).log()).sum() # []
                     prototype_perplexity_fraction = prototype_entropy.exp() / k # []
                     
-                    prediction_mean = log_p.exp()["anc_global"].float().mean(dim=0) # [k]
+                    prediction_mean = log_p["anc_global"].exp().float().mean(dim=0) # [k]
                     prediction_entropy = - (prediction_mean * (prediction_mean + 1e-8).log()).sum() # []
                     prediction_perplexity_fraction = prediction_entropy.exp() / k # []
                     
@@ -402,7 +402,7 @@ class SkillEncoder(pl.LightningModule):
                     sim = z_anc["global"][::step] @ z_anc["global"][::step].T # [n, n]
                     off_diag_similarity = (sim.sum() - sim.diagonal().sum()) / (sim.shape[0] * (sim.shape[0] - 1))
                     z_std = z_anc["global"].std(dim=0).mean()                                    
-                    per_prediction_sample_entropy = (-(log_p.exp()["anc_global"] * log_p["anc_global"])).sum(dim=-1).mean() / math.log(k) # normalized per sample entropy                      
+                    per_prediction_sample_entropy = (-(log_p["anc_global"].exp() * log_p["anc_global"])).sum(dim=-1).mean() / math.log(k) # normalized per sample entropy                      
                             
                     self.log_dict({
                         f"{stage}/top_prototype_fraction": top_prototype_fraction, 

@@ -38,8 +38,8 @@ model:
   # _target_: models.discover.skill_encoder.SkillEncoder.load_from_checkpoint
   _recursive_: false
 
-  #checkpoint_path: /home/ehre/Documents/master-thesis/outputs/checkpoints/skill_discovery_new/wo_time_w_aug_wo_do_nhead_2_four_b_sixteen_pt_mag_001_rgb_one_wd_16_new_plots/best-checkpoint-v3.ckpt
-  #weights_only: false
+  # checkpoint_path: /workspace/checkpoints/best-checkpoint-v2.ckpt
+  # weights_only: false
  
   d_model: ${d_model}
   num_plot: 2000
@@ -50,8 +50,8 @@ model:
     - rgb_two 
     - g_qpos
 
-  queue_start_epochs: 500
-  freeze_c_epochs: 300
+  queue_start_epochs: 5
+  freeze_c_epochs: 3
 
   time_loss: ${time_loss} # smoothing, contrastive, false
   time_loss_alpha: 0.5
