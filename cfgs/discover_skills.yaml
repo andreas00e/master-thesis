@@ -135,7 +135,7 @@ logger:
 
 trainer: 
   _target_: lightning.pytorch.Trainer
-  overfit_batches: 16
+  # overfit_batches: 16
   log_every_n_steps: 1
   accelerator: gpu   
   devices: 

@@ -24,7 +24,7 @@ ROBOT_DICT = {
 
 TASK_EDGE_COLORS = {
     "square": "black",
-    "threading": "cyan"
+    "threading": "gray"
 }
 
 ROBOT_MARKERS = {
